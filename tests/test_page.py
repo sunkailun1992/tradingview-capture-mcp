@@ -14,7 +14,7 @@ def test_build_wraps_common_and_script_with_json_args():
     assert "function orderedStudies" in code
 
 
-@pytest.mark.parametrize("name", ["alive", "diagnose"])
+@pytest.mark.parametrize("name", ["alive", "diagnose", "open_layout"])
 def test_standalone_scripts_leave_out_common(name):
     assert "function orderedStudies" not in page.build(name)
 

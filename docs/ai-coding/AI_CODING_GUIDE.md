@@ -3,8 +3,8 @@
 ## English summary
 
 - Data flows one way: caller arguments → `capture.run_capture` → `driver.ChartDriver.run(<page script>)` → files in the batch directory → `results` readers → CLI and MCP.
-- Page scripts are the only code that touches TradingView's internals. Add one by writing the `.js` file, listing it in `page.SCRIPTS`, and testing it with the fake chart model in `tests/js/`. Only `switch.js` (symbol and resolution) and `history.js` (older bars, asked for only with `history_from`) change the chart.
-- MCP tools and CLI commands are thin wrappers over the same functions; add both together.
+- Page scripts are the only code that touches TradingView's internals. Add one by writing the `.js` file, listing it in `page.SCRIPTS`, and testing it with the fake chart model in `tests/js/`. Only `switch.js` (symbol and resolution) and `history.js` (older bars, asked for only with `history_from`) change the chart; `open_layout.js` opens the layout in a new tab and runs only for `reopen-layout`.
+- MCP tools and CLI commands are thin wrappers over the same functions; add both together, unless agents have no use for the command or it opens a tab in the user's window (`reopen-layout`).
 - Versions follow SemVer; changing output files or MCP parameters is a breaking change.
 
 ## 模块关系
@@ -22,12 +22,13 @@ driver.py                     ChartDriver / DesktopControl 接缝；CdpDriver、
    │            │
 desktop.py     cdp.py         接上带端口开着的桌面版或带端口打开它、放手；DevTools 客户端
         │
-page.py + page/*.js           固定页面脚本：alive、ready、switch、history、extract、screenshot、diagnose
+page.py + page/*.js           固定页面脚本：alive、ready、switch、history、extract、screenshot、diagnose、open_layout
         │
 store.py / config.py / errors.py / validation.py   写文件、配置、错误码、输入格式
 results.py                    读批次、读品种数据、裁图
 launcher.py                   生成双击打开桌面版的 TradingView Capture.app（只有命令行 install-launcher）
 prune.py                      只保留当天的批次：列出更早的批次，或移到废纸篓
+reopen.py                     没有标签页显示布局时把它开到新标签页（只有命令行 reopen-layout），直接用 desktop.py 与 cdp.py
 ```
 
 ## 数据流
@@ -44,11 +45,11 @@ prune.py                      只保留当天的批次：列出更早的批次�
 2. 写或改 `src/tradingview_capture_mcp/page/<名>.js`：只读，参数只从 `ARGS` 读，返回可 JSON 化的值。
 3. 新脚本要加进 `page.SCRIPTS`；不依赖 `common.js` 的脚本还要加进 `_STANDALONE`。
 4. 跑 `node --test "tests/js/*.test.mjs"` 与 `uv run pytest -q`。
-5. 能改变图表状态的只有 `switch.js`（品种和周期，收尾恢复）和 `history.js`（只多载入更早的 K 线，不动视图和缩放，换品种即丢弃）；任何新脚本都不得改变状态。等待一律在 Python 里轮询，不在页面里用定时器：桌面版窗口在后台时，页面的定时器可能被推迟十几秒。
+5. 能改变图表状态的只有 `switch.js`（品种和周期，收尾恢复）和 `history.js`（只多载入更早的 K 线，不动视图和缩放，换品种即丢弃）；`open_layout.js` 不动图表，只把布局开到一个新标签页，只有 `reopen.py` 用它。任何新脚本都不得改变状态。等待一律在 Python 里轮询，不在页面里用定时器：桌面版窗口在后台时，页面的定时器可能被推迟十几秒。
 
 ## 新增 MCP 工具或命令行子命令
 
-- 先在 `results.py`、`jobs.py`、`capture.py` 或 `desktop.py` 写好函数和测试，再在 `mcp_server.py` 和 `cli.py` 各加一个薄包装。只管本机安装、对代理没有用的命令（`install-launcher`、`mcp`、`run-job`）只有命令行。
+- 先在 `results.py`、`jobs.py`、`capture.py` 或 `desktop.py` 写好函数和测试，再在 `mcp_server.py` 和 `cli.py` 各加一个薄包装。只管本机安装、对代理没有用的命令（`install-launcher`、`mcp`、`run-job`）只有命令行；`reopen-layout` 会在用户的窗口里开标签页，也只有命令行：能改变页面状态的入口越少越好。
 - MCP 工具名和参数名用 snake_case；错误一律抛 `CaptureError`，入口负责转换成 `ToolError` 或 JSON 错误输出。
 - 工具只能导出或读取数据；任何上传、提交或调用外部业务接口的工具都不在本项目范围内。
 

@@ -7,8 +7,8 @@ from functools import cache
 from importlib import resources
 from typing import Any
 
-SCRIPTS = ("alive", "ready", "switch", "history", "extract", "screenshot", "diagnose")
-_STANDALONE = {"alive", "diagnose"}
+SCRIPTS = ("alive", "ready", "switch", "history", "extract", "screenshot", "diagnose", "open_layout")
+_STANDALONE = {"alive", "diagnose", "open_layout"}
 
 
 @cache

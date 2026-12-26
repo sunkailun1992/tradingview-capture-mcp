@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { makeStudy, makeTradingView, plotList } from './fake_tv.mjs';
 
 const PAGE = new URL('../../src/tradingview_capture_mcp/page/', import.meta.url);
-const STANDALONE = new Set(['alive', 'diagnose']);
+const STANDALONE = new Set(['alive', 'diagnose', 'open_layout']);
 const source = (name) => readFileSync(new URL(`${name}.js`, PAGE), 'utf8');
 
 // Mirrors tradingview_capture_mcp.page.build(): the expression Runtime.evaluate receives.
@@ -399,6 +399,49 @@ test('diagnose calls primitives broken when a group lacks the map the readers ne
   const report = await run('diagnose', {}, fixture({ panes: [[odd]], shapes: [] }));
   const [study] = report.checks.find((c) => c.name === 'studies').detail;
   assert.deepEqual(study.primitives, { dwgtablecells: null, dwglabels: 'broken', dwglines: null, dwgboxes: null });
+});
+
+// A page at `href` whose own address cannot be changed; `opened` collects the arguments of every window.open.
+function pageAt(href) {
+  const { protocol, hostname, origin, pathname } = new URL(href);
+  const opened = [];
+  const location = Object.freeze({ href, protocol, hostname, origin, pathname });
+  // TradingView Desktop opens the tab itself and gives the page no window to hold on to.
+  const open = (...args) => { opened.push(args); return null; };
+  return { opened, window: Object.freeze({ location, open }) };
+}
+
+test('open_layout opens the layout on the same site in a new tab, once', async () => {
+  for (const [href, address] of [
+    ['https://www.tradingview.com/chart/Other999/?symbol=BINANCE%3AAAAUSDT.P', 'https://www.tradingview.com/chart/AbCd1234/'],
+    ['https://cn.tradingview.com/chart/Other999/', 'https://cn.tradingview.com/chart/AbCd1234/'],
+  ]) {
+    const { opened, window } = pageAt(href);
+    assert.deepEqual(await run('open_layout', { layout: 'AbCd1234' }, window), { requested: true });
+    assert.deepEqual(opened, [[address, '_blank']]);
+  }
+});
+
+test('open_layout opens nothing from a page that is not on TradingView\'s site', async () => {
+  for (const href of [
+    'file:///Applications/TradingView.app/Contents/Resources/app.asar/app/error-view/index.html',
+    'http://www.tradingview.com/chart/Other999/',
+    'https://tradingview.com.example/chart/Other999/',
+    'https://nottradingview.com/chart/Other999/',
+  ]) {
+    const { opened, window } = pageAt(href);
+    assert.deepEqual([await run('open_layout', { layout: 'AbCd1234' }, window), opened], [{ requested: false }, []], href);
+  }
+});
+
+test('open_layout takes a layout ID and nothing else, never an address', async () => {
+  for (const args of [
+    {}, { layout: 'abc' }, { layout: '../../news' }, { layout: 'AbCd1234\n' }, { layout: ['AbCd1234'] },
+    { layout: 'https://www.tradingview.com/chart/AbCd1234/' }, { url: 'https://www.tradingview.com/chart/AbCd1234/' },
+  ]) {
+    const { opened, window } = pageAt('https://www.tradingview.com/chart/Other999/');
+    assert.deepEqual([await run('open_layout', args, window), opened], [{ requested: false }, []], JSON.stringify(args));
+  }
 });
 
 test('common throws a recognisable error when the chart API is missing', async () => {

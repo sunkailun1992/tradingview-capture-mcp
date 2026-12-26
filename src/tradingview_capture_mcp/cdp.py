@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -15,16 +16,27 @@ from .errors import CDP_ERROR, LAYOUT_NOT_FOUND, LAYOUT_NOT_UNIQUE, TV_INTERNALS
 
 # DevTools only listens on loopback; never send these requests through a system proxy.
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# Seconds past a script's own time limit in which DevTools may still answer.
+REPLY_GRACE = 5.0
 
 
 def http_json(port: int, path: str, *, timeout: float = 3.0) -> Any:
-    with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        exc.close()  # it carries the answer, still open
+        raise
+
+
+def layout_pages(targets: list[dict[str, Any]], layout: str) -> list[dict[str, Any]]:
+    """The tabs that show the layout."""
+    needle = f"/chart/{layout}/"
+    return [t for t in targets if t.get("type") == "page" and needle in str(t.get("url", ""))]
 
 
 def select_chart_page(targets: list[dict[str, Any]], layout: str) -> dict[str, Any]:
-    needle = f"/chart/{layout}/"
-    pages = [t for t in targets if t.get("type") == "page" and needle in str(t.get("url", ""))]
+    pages = layout_pages(targets, layout)
     if not pages:
         raise CaptureError(LAYOUT_NOT_FOUND, "no TradingView tab shows this layout", {"layout": layout})
     if len(pages) > 1:
@@ -84,17 +96,17 @@ class CdpSession:
                 CDP_ERROR, f"the DevTools connection failed: {exc}", {"method": method}
             ) from exc
 
-    def evaluate(self, expression: str, *, timeout: float = 60.0) -> Any:
-        result = self.call(
-            "Runtime.evaluate",
-            {
-                "expression": expression,
-                "returnByValue": True,
-                "awaitPromise": True,
-                "timeout": int(timeout * 1000),
-            },
-            timeout=timeout + 5.0,
-        )
+    def evaluate(self, expression: str, *, timeout: float = 60.0, user_gesture: bool = False) -> Any:
+        """Run a script in the page; `user_gesture` lets it do what a page may only do on a user's click."""
+        params: dict[str, Any] = {
+            "expression": expression,
+            "returnByValue": True,
+            "awaitPromise": True,
+            "timeout": int(timeout * 1000),
+        }
+        if user_gesture:
+            params["userGesture"] = True
+        result = self.call("Runtime.evaluate", params, timeout=timeout + REPLY_GRACE)
         details = result.get("exceptionDetails")
         if details:
             text = (

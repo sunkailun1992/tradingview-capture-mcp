@@ -1,8 +1,10 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler
+from urllib.error import HTTPError
 
 import pytest
+from fake_devtools import FakeWindow
 from loopback_http import LoopbackHTTPServer
 from websockets.sync.server import serve
 
@@ -49,6 +51,22 @@ def test_evaluate_returns_the_value(devtools):
     }
     with cdp.CdpSession(url) as session:
         assert session.evaluate("1") == {"byValue": True}
+
+
+def test_evaluate_marks_a_script_as_the_users_action_only_when_asked(devtools):
+    url, replies = devtools
+    sent = []
+
+    def answer(params):
+        sent.append(params)
+        return {"result": {"result": {"type": "number", "value": 1}}}
+
+    replies["Runtime.evaluate"] = answer
+    with cdp.CdpSession(url) as session:
+        session.evaluate("1", timeout=2)
+        session.evaluate("1", timeout=2, user_gesture=True)
+    plain = {"expression": "1", "returnByValue": True, "awaitPromise": True, "timeout": 2000}
+    assert sent == [plain, {**plain, "userGesture": True}]
 
 
 def test_evaluate_carries_large_values(devtools):
@@ -143,3 +161,12 @@ def test_http_json_reads_loopback():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_http_json_closes_an_error_answer():
+    # The exception carries the open answer; Python 3.14 warns when nobody closed it.
+    with FakeWindow() as window:
+        window.list_answers = [(500, "busy")]
+        with pytest.raises(HTTPError) as err:
+            cdp.http_json(window.port, "/json/list")
+    assert (err.value.code, err.value.closed) == (500, True)

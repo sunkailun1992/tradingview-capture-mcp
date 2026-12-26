@@ -16,6 +16,7 @@
 - **What it does not do:** choose symbols, analyse anything, or upload anything. The caller decides what to capture and how to check and use the data.
 - **Requirements:** macOS, a logged-in TradingView Desktop, Python 3.12+ and uv.
 - **TradingView can stay open:** a capture uses a TradingView Desktop that runs with this tool's debugging port as it is and never quits it; when none runs, the tool opens one with the port and leaves it running for you (`keep_open = true`, the default; `false` quits a copy the tool started when the batch ends). Only the layout's tab is switched, and its symbol and resolution are put back at the end. Open TradingView with the port yourself through the `TradingView Capture` launcher (`tradingview-capture install-launcher`), `tradingview-capture open` or MCP `desktop_open`; one opened from the Dock has no port, and captures then fail with `TV_ALREADY_RUNNING` until it is quit (Cmd+Q) and opened one of these ways.
+- **Bring back the layout's tab:** when no tab shows the layout any more (its tab crashed or was closed), captures fail with `LAYOUT_NOT_FOUND`. `tradingview-capture reopen-layout --layout <id>` (command line only) opens the layout in a new tab from a chart tab that still answers and waits until exactly one tab shows it; it does nothing when the layout is open. No tab is navigated, reloaded or closed, but the TradingView window switches away from the tab in view.
 - **Keep only today:** `output_prune` (CLI `prune`) lists the batches from before today and, with `apply`, moves them to the macOS Trash; it never deletes anything for good.
 - **Feed names:** a chart may show a symbol under the feed that serves it (`BATS:AAPL` for `NASDAQ:AAPL` without NASDAQ's own real-time data, `KRX_DLY:005930` for a delayed feed); the capture accepts it, `resolvedSymbol` records what the chart showed and `identity.listedSymbol` the listing.
 - **Use it:** install with `uv tool install git+https://github.com/sunkailun1992/tradingview-capture-mcp`, register `~/.local/bin/tradingview-capture mcp` (absolute path) as a stdio MCP server, call `capture_start`, poll `capture_status`, then read with `batch_summary`, `symbol_data` and `image_crop`. Update with `uv tool upgrade tradingview-capture-mcp`.
@@ -39,7 +40,8 @@
 
 - **不决定采什么**：品种清单、布局 ID、必需指标都由调用方在调用时传入，工具不保存任何业务配置。
 - **不分析、不上传**：数据怎么核对、怎么用、要不要提交到别处，都由调用方负责。工具没有任何上传或写外部服务的接口。
-- **不乱动图表**：页面里的改动只有两种：切换品种和周期，收尾时恢复原值；传了 `history_from` 时向 TradingView 要更早的 K 线，和往左拖动图表时它自己做的一样，只是多载入历史，不移动视图、不改缩放，换品种就丢掉。不点菜单、不改指标参数、不动绘图、不建警报。
+- **不乱动图表**：采集时页面里的改动只有两种：切换品种和周期，收尾时恢复原值；传了 `history_from` 时向 TradingView 要更早的 K 线，和往左拖动图表时它自己做的一样，只是多载入历史，不移动视图、不改缩放，换品种就丢掉。不点菜单、不改指标参数、不动绘图、不建警报。
+- **不乱动标签页**：不关闭、不刷新任何标签页，也不让它们跳到别的页面。会开新标签页的只有命令行 `reopen-layout`，而且只在没有任何标签页显示那个布局时才开（见“布局的标签页没了”）。
 
 ## 要求
 
@@ -67,6 +69,38 @@
 采集期间画面会变：工具只动显示这个布局的那个标签页，逐个切换品种和周期，收尾切回原来的品种和周期（视图回到最新的 K 线），不动别的标签页、不点界面、不改布局。所以采集期间请看别的标签页，别在那个标签页里切品种；同一个布局别开在两个标签页里（报 `LAYOUT_NOT_UNIQUE`）。
 
 工具打开桌面版时还带上 `--disable-background-timer-throttling`、`--disable-renderer-backgrounding`、`--disable-backgrounding-occluded-windows`：不带的话，采集用的标签页在后台、或窗口被别的窗口挡住时，页面的定时器会被放慢（实测 50 毫秒要等约 1 秒），等就绪容易超时。代价是后台标签页照常耗电。
+
+### 布局的标签页没了（reopen-layout）
+
+采集要有一个标签页显示那个布局。它崩溃了、被关掉或换成别的布局以后，每次采集都要等满 60 秒才报 `LAYOUT_NOT_FOUND`。可以自己在 TradingView 里重新打开它，也可以运行：
+
+```bash
+tradingview-capture reopen-layout --layout <布局ID>
+```
+
+| 当时 | 它怎么做 |
+|---|---|
+| 布局正好开在 1 个标签页 | 什么都不做，成功返回，`state` 为 `alreadyOpen` |
+| 一个都没有，有图表标签页答得上话 | 从那个标签页把布局开到新标签页，等到恰好 1 个、图表也载入了再成功返回，`state` 为 `opened`；这时指标可能还在载入，采集自己会等 |
+| 同上，但 60 秒后图表还没载入完 | 恰好 1 个标签页显示它，也成功返回，`state` 为 `openedNotLoaded` |
+| 开在 2 个以上（开过之后才变成这样也一样） | 报 `LAYOUT_NOT_UNIQUE`，一个都不关 |
+| 一个都没有，图表标签页也都答不上话（崩溃、卡住，或一个图表都没开） | 报 `CHART_TAB_NOT_FOUND`，什么都不开 |
+| 开过了，60 秒后没有标签页显示它（网络断了、桌面版中途退出，或布局 ID 不对、不在这个账户） | 报 `LAYOUT_NOT_FOUND`，明细里 `opened` 为 `true` |
+| 桌面版没在运行 | 报 `TV_NOT_RUNNING`；它不启动也不重启桌面版，先用 `tradingview-capture open` 打开 |
+| 桌面版开着，但还没开标签页就读不到标签页列表 | 报 `CDP_ERROR`，什么都不开；稍后再试 |
+| 桌面版开着但没带端口 | 报 `TV_ALREADY_RUNNING` |
+| 采集正在进行 | 报 `BATCH_LOCKED` |
+| 布局出现在原来的标签页里，没有新开（3.5.1 的导航规则不会这样，防以后的版本改了） | 报 `TV_INTERNALS_CHANGED`；除非刚好有人自己在那个标签页里换成了这个布局，那个版本的桌面版上别再用它 |
+
+- **TradingView 窗口里正在看的标签页会被切走**：正在看别的图表时，切回去就行。
+- 原来的标签页不跳转、不刷新、不关闭，停在出错页上的那个也留在原处，**重开之后请自己把它关掉**。它记着原来的地址：按桌面版 3.5.1 程序里的写法（没有实测），在崩溃或载入失败的出错页上点重试，或者重启 TradingView，停在出错页上的标签页都会回到原来的地址，布局就开在两个标签页里，采集报 `LAYOUT_NOT_UNIQUE`。
+- 桌面版没开着时，先用 `tradingview-capture open` 打开它，或者直接跑一次采集（采集会启动它，并等布局的标签页出来，最多 60 秒；`keep_open = false` 时采完又会退出，请用前一种）。桌面版刚启动、标签页还在恢复时别运行这个命令：布局可能只是还没出现，这时会多开一个。等一分钟，看一眼窗口里确实没有它，再运行。
+- `alreadyOpen` 只看地址。那个标签页卡住了，它也这样回答，而采集会报 `TV_INTERNALS_CHANGED`（等不到图表接口）；请在 TradingView 里重新载入那个标签页。
+- `openedNotLoaded` 是标签页在了、图表没载入完：网慢，或者页面停在服务器给的错误页、验证页上。请看一眼那个标签页；可以照常采一次，采集自己还会再等 60 秒。
+- 报 `LAYOUT_NOT_FOUND` 时，开过的那个标签页多半停在出错页上。先看一眼 TradingView 和网络，别接着再运行：每运行一次就多留下一个。
+- 用几秒看布局载入得多快；等不到时约 60 秒，每有一个卡住的图表标签页再多约 15 秒。运行期间它占着批次锁，这时开始的采集会报 `BATCH_LOCKED`。
+- 结果只有 `state`、有没有开过（`opened`，发出过打开的请求就算）、显示这个布局的标签页数（`tabs`）、图表标签页总数（`chartPages`）和用了几秒（`waitedSec`）；出错时后四项在 `detail` 里，标签页列表没读到时两个个数是 `null`。不含网址、布局 ID 和标题。
+- 只有命令行，没有 MCP 工具，采集也不会自己去开。一次命令最多开一个标签页；隔多久可以再试由调用方决定。
 
 ## 安装与配置
 
@@ -117,6 +151,7 @@ codex mcp add tradingview-capture -- <home>/.local/bin/tradingview-capture mcp
 | `diagnose` | `doctor` | 检查桌面版里采集要用的内部接口是否可用，不返回图表内容 |
 | `desktop_open` | `open` | 带调试端口打开桌面版并留着给你用；已带端口开着就放到前面 |
 | （无） | `install-launcher` | 生成可以双击的 `TradingView Capture.app`，它运行 `open` |
+| （无） | `reopen-layout` | 没有标签页显示这个布局时，把它开到一个新标签页；不关任何标签页 |
 | `output_prune` | `prune` | 列出 `output_root` 下今天以前的批次；`apply` 时移到废纸篓（不永久删除） |
 
 `output_dir` 必须是绝对路径，父目录已存在且在 `output_root` 之下，目录本身还不存在。命令行示例：
@@ -134,7 +169,7 @@ uv run tradingview-capture read --output-dir ~/tradingview-captures/2026-10-14 \
 
 MCP 工具带标注：`capture_status`、`batch_summary`、`symbol_data`、`image_crop` 只读；`capture_start`、`capture_retry`、`diagnose`、`desktop_open` 可能启动 TradingView 并连它的服务器；`output_prune` 会把文件移到废纸篓。
 
-参数名打错时，MCP 工具报 `INVALID_ARGUMENT` 并在明细里列出它接受的参数（`unknown`、`allowed`），不会悄悄照默认值执行。错误一律带固定的错误码，例如 `TV_ALREADY_RUNNING`（桌面版开着但没带本工具的调试端口）、`PORT_IN_USE`（别的程序占着调试端口）、`CDP_NOT_LOCAL`（调试端口不只在本机回环上监听）、`LAYOUT_NOT_FOUND`（没有标签页显示这个布局：接上已开着的桌面版时多半是那个布局没开在任何标签页里；刚启动时多半是网络断了，或布局 ID 不对；明细里 `chartPages` 是显示别的布局的标签页数）、`TV_INTERNALS_CHANGED`（桌面版升级后内部结构变了）、`STUDY_MISSING`（抽取结果在等待期限内始终没有读齐必要指标）、`STUDY_HIDDEN`（要求的指标在布局里被隐藏）、`NOT_READY_TIMEOUT`（某品种迟迟没加载完，载入历史没完成时明细里 `reason` 为 `history`）、`TRASH_UNAVAILABLE`（系统没有 `/usr/bin/trash`，清理什么都没动）。
+参数名打错时，MCP 工具报 `INVALID_ARGUMENT` 并在明细里列出它接受的参数（`unknown`、`allowed`），不会悄悄照默认值执行。错误一律带固定的错误码，例如 `TV_ALREADY_RUNNING`（桌面版开着但没带本工具的调试端口）、`TV_NOT_RUNNING`（只有 `reopen-layout` 会报：桌面版没在运行，而它不启动桌面版；采集遇到这种情形会自己启动它）、`PORT_IN_USE`（别的程序占着调试端口）、`CDP_NOT_LOCAL`（调试端口不只在本机回环上监听）、`LAYOUT_NOT_FOUND`（没有标签页显示这个布局：接上已开着的桌面版时多半是那个布局没开在任何标签页里；刚启动时多半是网络断了，或布局 ID 不对；明细里 `chartPages` 是显示别的布局的标签页数）、`CHART_TAB_NOT_FOUND`（只有 `reopen-layout` 会报：没有一个图表标签页答得上话，没法从那里打开布局）、`TV_INTERNALS_CHANGED`（桌面版升级后内部结构变了）、`STUDY_MISSING`（抽取结果在等待期限内始终没有读齐必要指标）、`STUDY_HIDDEN`（要求的指标在布局里被隐藏）、`NOT_READY_TIMEOUT`（某品种迟迟没加载完，载入历史没完成时明细里 `reason` 为 `history`）、`TRASH_UNAVAILABLE`（系统没有 `/usr/bin/trash`，清理什么都没动）。
 
 `LAYOUT_NOT_FOUND` 的 `targetObservation` 只记录有界的轮询次数、成功读取目标列表的次数、读取错误分类及页数变化，不含页面 URL、目标 ID 或内容。`chartPageCounts` 持续不变只能证明当时目标布局没有出现在列表里，不能证明布局被删除；也可能是桌面版在恢复前面的其他页签时停滞。工具仍按原期限停止，不选择其他布局代替。
 
@@ -221,7 +256,7 @@ uv run tradingview-capture prune --apply      # 把今天以前的批次移到�
 ## 安全边界
 
 - 调试端口只监听 127.0.0.1，工具从不让它监听别的地址；接上已开着的桌面版前也先核对这一点和监听的是不是 TradingView 进程。桌面版带端口开着时端口一直开着：本机任何进程都能连上并控制这个 TradingView 会话，这是已知风险；不想要时设 `keep_open = false`，并且平时从程序坞打开 TradingView（那样采集会等你退出它）。
-- 只执行随版本固定的页面脚本，不接受调用方传入任意脚本。
+- 只执行随版本固定的页面脚本，不接受调用方传入任意脚本。会开标签页的脚本只有一个，只给 `reopen-layout` 用：它只收布局 ID，网址固定是本站的 `/chart/<布局ID>/`，不接受调用方传网址。
 - 已经开着的桌面版从不关闭；只停止自己启动的那个进程（`keep_open = false` 时），从不按进程名结束进程。
 - 不读取也不保存 TradingView 账号凭据，不上传任何数据。
 

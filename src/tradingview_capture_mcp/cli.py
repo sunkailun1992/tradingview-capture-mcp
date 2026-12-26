@@ -1,4 +1,5 @@
-"""Command line: capture, status, read, crop, prune, doctor, open, install-launcher, and the MCP server."""
+"""Command line: capture, status, read, crop, prune, doctor, open, reopen-layout, install-launcher, and the
+MCP server."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import desktop, diagnostics, jobs, launcher, prune, results
+from . import desktop, diagnostics, jobs, launcher, prune, reopen, results
 from .capture import CaptureRequest, run_capture
 from .config import load_config
 from .driver import RealDesktop
@@ -78,6 +79,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "open", help="open TradingView Desktop with the capture debugging port and leave it running for you"
     )
+    tab = sub.add_parser(
+        "reopen-layout",
+        help="when no tab shows the layout, open it in a new tab from an open chart tab; no tab is closed",
+    )
+    tab.add_argument("--layout", required=True)
     install = sub.add_parser(
         "install-launcher", help="make a double-clickable app that runs `open` (default ~/Applications)"
     )
@@ -126,6 +132,8 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     config = load_config()
     if args.command == "open":
         return desktop.open_for_user(config), 0
+    if args.command == "reopen-layout":
+        return reopen.reopen_layout(config, args.layout), 0
     if args.command == "run-job":
         summary = jobs.run_job(config, args.job_id)
         return summary, 0 if summary["state"] == "finished" else 1
