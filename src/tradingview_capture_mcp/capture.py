@@ -540,7 +540,8 @@ def _switch(
     stuck = _tab_is_stuck(driver, code, shown, timeframe)
     raise CaptureError(
         RESOLUTION_REFUSED,
-        "the tab takes no other resolution at all"
+        "the tab takes no other resolution at all: ask the user to close the layout's tab in TradingView and "
+        "open the layout again, then retry; if a fresh tab says the same, leave this symbol out"
         if stuck
         else "the chart takes other resolutions, but not this one for this symbol",
         {"symbol": code, "timeframe": timeframe, "shown": shown, "asks": RESOLUTION_ASKS, "tabStuck": stuck},

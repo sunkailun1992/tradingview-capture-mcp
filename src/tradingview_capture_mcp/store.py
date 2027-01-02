@@ -185,7 +185,11 @@ class DesktopLock(_FileLock):
     (TradingView Desktop 3.5.1, 2026-12-31). So this lock sits in one folder for the user, whatever the config
     says, and whoever drives the desktop takes it: a capture, the doctor and reopen-layout."""
 
-    busy = "another capture is using this TradingView Desktop"
+    # The answer says what to do: it reaches every caller, while a client may cut the server's instructions.
+    busy = (
+        "another capture is using this TradingView Desktop: wait for it to finish, or read a batch that "
+        "already exists; another config file or output root does not get around it"
+    )
 
     def __init__(self, port: int) -> None:
         super().__init__()

@@ -134,6 +134,8 @@ def test_the_desktop_lock_is_exclusive_for_one_port_and_leaves_the_others_free()
             store.DesktopLock(9333).acquire()
         # It names the desktop, not a path under the user's home.
         assert (err.value.code, err.value.detail) == ("BATCH_LOCKED", {"port": 9333})
+        # Whoever is stopped reads what to do in the answer itself, whatever else their client shows them.
+        assert "wait for it" in err.value.message and "does not get around it" in err.value.message
         assert not store.desktop_is_busy(9444)
         with store.DesktopLock(9444):  # another TradingView Desktop, on another port
             assert store.desktop_is_busy(9444)

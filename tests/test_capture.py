@@ -504,6 +504,9 @@ def test_a_tab_that_keeps_refusing_the_resolution_stops_the_batch_without_waitin
     assert asked[: detail["asks"]] == ["240"] * detail["asks"] and detail["asks"] > 1
     # Then once for a resolution every symbol has. The tab said no to that as well, so the no is the tab's.
     assert (asked[detail["asks"] :], detail["tabStuck"]) == (["1W"], True)
+    # The answer says what gets the tab out of it, for a caller that sees nothing but this error.
+    for step in ("close the layout's tab", "open the layout again", "leave this symbol out"):
+        assert step in summary["error"]["message"]
     assert summary["totals"] == {"requested": 3, "succeeded": 0, "failed": 0, "pending": 3}
     assert list((config.output_root / "batch" / "raw").iterdir()) == []
     assert clock.now < request.ready_timeout_sec / 2  # far from the wait a chart still loading is given
@@ -606,7 +609,9 @@ def test_a_symbol_the_chart_refuses_fails_alone_while_the_tab_takes_another_reso
     assert asked_for(chart, DAILY_ONLY[1])[-1] == "1W"
     assert summary["totals"]["succeeded"] == 1
     manifest = read_json(config.output_root / "batch" / "capture-manifest.json")
-    assert manifest["symbols"][1]["error"]["detail"]["tabStuck"] is False
+    refused = manifest["symbols"][1]["error"]
+    assert refused["detail"]["tabStuck"] is False
+    assert "close" not in refused["message"]  # nothing is wrong with the tab, so nobody is sent to close it
 
 
 def test_a_tab_that_gets_stuck_after_a_capture_fails_the_later_symbols_without_stopping_the_batch(config):

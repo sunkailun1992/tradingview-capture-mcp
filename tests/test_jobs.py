@@ -77,6 +77,7 @@ def test_start_refuses_while_a_capture_under_another_output_root_uses_the_deskto
     with store.DesktopLock(config.debug_port), pytest.raises(CaptureError) as err:
         jobs.start(config, request(config), python=stub_python)
     assert (err.value.code, err.value.detail) == ("BATCH_LOCKED", {"port": config.debug_port})
+    assert err.value.message == store.DesktopLock.busy  # the lock's own words: wait, no way round
     # Nothing was created, so the same capture_start works once that capture is done.
     assert not (config.output_root / "batch").exists()
     assert not list(config.output_root.glob(f"{jobs.JOBS_DIR}/*"))
