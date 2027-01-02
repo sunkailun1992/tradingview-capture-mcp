@@ -3,6 +3,7 @@ import copy
 import pytest
 from fakes import OK_DIAGNOSE, FakeChart, FakeClock
 
+from tradingview_capture_mcp import diagnostics, store
 from tradingview_capture_mcp.config import Config
 from tradingview_capture_mcp.diagnostics import problems, run_doctor, wait_for_internals
 from tradingview_capture_mcp.errors import CaptureError
@@ -62,6 +63,26 @@ def test_doctor_checks_the_layout_before_starting_anything(tmp_path):
     with pytest.raises(CaptureError) as err:
         run_doctor(config, "../bad")
     assert err.value.code == "INVALID_ARGUMENT"
+
+
+def test_doctor_waits_its_turn_while_a_capture_under_another_output_root_uses_the_desktop(
+    tmp_path, monkeypatch
+):
+    class Untouched:
+        def __init__(self, *args):
+            pass
+
+        def start(self):
+            raise AssertionError("the doctor must not reach TradingView Desktop while a capture uses it")
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(diagnostics, "RealDesktop", Untouched)
+    config = Config(app_path=tmp_path / "TradingView.app", debug_port=9333, output_root=tmp_path)
+    with store.DesktopLock(9333), pytest.raises(CaptureError) as err:
+        run_doctor(config, "AbCd1234")
+    assert err.value.code == "BATCH_LOCKED"
 
 
 def test_wait_for_internals_polls_until_the_page_is_built():

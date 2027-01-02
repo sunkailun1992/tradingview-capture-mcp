@@ -24,6 +24,7 @@ from .errors import (
     NOT_FOUND,
     NOT_READY_TIMEOUT,
     OUTPUT_EXISTS,
+    RESOLUTION_REFUSED,
     STUDY_HIDDEN,
     STUDY_MISSING,
     SYMBOL_NOT_FOUND,
@@ -36,6 +37,7 @@ from .readiness import ReadySnapshot, judge, normalize_resolution, wait_until_re
 from .store import (
     JOBS_DIR,
     BatchLock,
+    DesktopLock,
     dumps_json,
     ensure_dir,
     make_dir_new,
@@ -55,6 +57,11 @@ PNG_SOURCE = "TradingViewApi.takeClientScreenshot"
 CSV_SOURCE = "generated from the chart series in the column order of TradingView's own export"
 MAX_SYMBOLS = 500
 MAX_RESWITCHES = 3
+# A chart that says no to another resolution is asked this often, this many seconds apart, before the no
+# counts. A chart still loading says no for a moment; so does one showing a symbol whose exchange gives this
+# account no intraday data, until the next symbol is up.
+RESOLUTION_ASKS = 4
+RESOLUTION_PAUSE = 2.0
 
 
 @dataclass(frozen=True)
@@ -212,7 +219,7 @@ def run_capture(
 ) -> dict[str, Any]:
     validate_request(request)
     out = resolve_inside_root(config.output_root, request.output_dir)
-    with BatchLock(config.output_root):
+    with DesktopLock(config.debug_port), BatchLock(config.output_root):
         if request.retry_failed:
             previous, results = _previous_state(out)
             todo = [code for code in request.symbols if results.get(code, {}).get("status") != "ok"]
@@ -284,7 +291,14 @@ def run_capture(
                         )
                         checked = True
                     except CaptureError as exc:
-                        if not checked and exc.code in (TV_INTERNALS_CHANGED, STUDY_MISSING, STUDY_HIDDEN):
+                        # Before any symbol is captured these say the layout's tab cannot serve this batch:
+                        # a study it lacks, internals that changed, a resolution it will not take.
+                        if not checked and exc.code in (
+                            TV_INTERNALS_CHANGED,
+                            STUDY_MISSING,
+                            STUDY_HIDDEN,
+                            RESOLUTION_REFUSED,
+                        ):
                             raise
                         result = {
                             "symbol": code,
@@ -501,6 +515,32 @@ def _restore(driver: ChartDriver, original: Any, request: CaptureRequest) -> Non
             )
 
 
+def _switch(
+    driver: ChartDriver, code: str, timeframe: str, *, sleep: Callable[[float], None]
+) -> dict[str, Any]:
+    """Switch the chart to the symbol and resolution, asking again while it says no to the resolution.
+
+    Only the chart's own no counts, and only while it still shows another resolution: a wrong resolution
+    without a no stays with the readiness wait. A chart that shows another symbol is the caller's
+    SYMBOL_NOT_FOUND, whatever it said about the resolution. A tab whose no outlasts every ask will not
+    leave its resolution: TradingView Desktop 3.5.1 kept saying no to every change after two captures had
+    switched one tab at the same time (2026-12-31), and each symbol then waited out its readiness timeout."""
+    for ask in range(1, RESOLUTION_ASKS + 1):
+        switched = driver.run("switch", {"symbol": code, "timeframe": timeframe}, timeout=40.0) or {}
+        after = switched.get("after") or {}
+        shown = normalize_resolution(str(after.get("resolution") or ""))
+        refused = switched.get("resolutionAnswer") is False and shown != timeframe
+        if not refused or not same_symbol(str(after.get("symbol") or ""), code, after.get("listedSymbol")):
+            return switched
+        if ask < RESOLUTION_ASKS:
+            sleep(RESOLUTION_PAUSE)
+    raise CaptureError(
+        RESOLUTION_REFUSED,
+        "the chart refused to change its resolution",
+        {"symbol": code, "timeframe": timeframe, "shown": shown, "asks": RESOLUTION_ASKS},
+    )
+
+
 def capture_symbol(
     driver: ChartDriver,
     request: CaptureRequest,
@@ -518,7 +558,7 @@ def capture_symbol(
     # Send the resolution in the form the chart reports (1D, not D) so an unchanged one is not re-set.
     timeframe = normalize_resolution(request.timeframe)
     before = ReadySnapshot.from_page(driver.run("ready"))
-    switched = driver.run("switch", {"symbol": code, "timeframe": timeframe}, timeout=40.0) or {}
+    switched = _switch(driver, code, timeframe, sleep=sleep)
     after = switched.get("after") or {}
     if not same_symbol(str(after.get("symbol") or ""), code, after.get("listedSymbol")):
         raise CaptureError(SYMBOL_NOT_FOUND, "the chart did not switch to this symbol", {"after": after})

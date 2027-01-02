@@ -7,7 +7,7 @@ from fake_devtools import CUT_OFF, SITE, FakeWindow, chart_url, error_url
 from fakes import FakeClock
 from helpers import write_config
 
-from tradingview_capture_mcp import cdp, desktop, reopen
+from tradingview_capture_mcp import cdp, desktop, reopen, store
 from tradingview_capture_mcp.cli import main
 from tradingview_capture_mcp.config import Config
 from tradingview_capture_mcp.errors import CaptureError
@@ -318,6 +318,20 @@ def test_no_batch_can_start_while_the_tab_opens(scene):
     scene.window.when_opened = lambda url: held.append(lock_is_held(scene.root)) or scene.window.add(url)
     assert scene.reopen()[0] == "ok"
     assert (held, lock_is_held(scene.root)) == ([True], False)
+
+
+def test_a_capture_under_another_output_root_is_left_alone(scene):
+    with store.DesktopLock(scene.config.debug_port):
+        assert scene.reopen() == ("BATCH_LOCKED", NOTHING_READ)
+    assert scene.window.requests == []
+
+
+def test_no_capture_under_another_output_root_can_start_while_the_tab_opens(scene):
+    port, held = scene.config.debug_port, []
+    scene.window.add(chart_url(OTHER))
+    scene.window.when_opened = lambda url: held.append(store.desktop_is_busy(port)) or scene.window.add(url)
+    assert scene.reopen()[0] == "ok"
+    assert (held, store.desktop_is_busy(port)) == ([True], False)
 
 
 @pytest.mark.parametrize("layout", ["", "abc", "x" * 33, "../AbCd", "AbCd1234/", "AbCd 123", "AbCd1234\n"])

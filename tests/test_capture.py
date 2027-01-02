@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import math
 import stat
 
 import pytest
@@ -33,10 +34,10 @@ def make_request(config, **changes):
     return dataclasses.replace(base, **changes)
 
 
-def capture(config, request, chart=None, *, job_id="a" * 32, **desktop_options):
+def capture(config, request, chart=None, *, job_id="a" * 32, clock=None, **desktop_options):
     chart = chart or FakeChart()
     desktop = FakeDesktop(chart, **desktop_options)
-    clock = FakeClock()
+    clock = clock or FakeClock()
     summary = run_capture(
         request, config, job_id=job_id, desktop=desktop, pid=4242, sleep=clock.sleep, clock=clock
     )
@@ -437,6 +438,170 @@ def test_refuses_an_existing_output_dir_and_a_held_lock(config):
     with BatchLock(config.output_root), pytest.raises(CaptureError) as err:
         capture(config, make_request(config, output_dir=str(config.output_root / "other")))
     assert err.value.code == "BATCH_LOCKED"
+
+
+def other_root(config, tmp_path, *, port=None):
+    """The same TradingView Desktop reached through another config file, with its own output root."""
+    root = tmp_path / "other-root"
+    root.mkdir()
+    return Config(app_path=config.app_path, debug_port=port or config.debug_port, output_root=root.resolve())
+
+
+def test_a_second_capture_on_the_same_desktop_is_refused_whatever_its_output_root(config, tmp_path):
+    other = other_root(config, tmp_path)
+    refused = []
+
+    class Busy(FakeChart):
+        def _switch(self, args):
+            if not refused:  # the first batch is switching its chart: a second one starts now
+                with pytest.raises(CaptureError) as err:
+                    capture(other, make_request(other))
+                refused.append(err.value.code)
+            return super()._switch(args)
+
+    summary, _, _ = capture(config, make_request(config), Busy())
+    assert refused == ["BATCH_LOCKED"]
+    assert not (other.output_root / "batch").exists()  # the refused batch wrote nothing
+    assert summary["totals"]["succeeded"] == 3
+    # Once the first batch is done the desktop is free again.
+    assert capture(other, make_request(other))[0]["totals"]["succeeded"] == 3
+
+
+def test_a_capture_on_a_desktop_with_another_port_is_not_held_up(config, tmp_path):
+    other = other_root(config, tmp_path, port=config.debug_port + 1)
+    done = []
+
+    class Busy(FakeChart):
+        def _switch(self, args):
+            if not done:
+                done.append(capture(other, make_request(other))[0]["totals"]["succeeded"])
+            return super()._switch(args)
+
+    capture(config, make_request(config), Busy())
+    assert done == [3]
+
+
+def switches_to(chart, code):
+    return sum(1 for script, args in chart.calls if script == "switch" and args["symbol"] == code)
+
+
+def test_a_tab_that_keeps_refusing_the_resolution_stops_the_batch_without_waiting(config):
+    chart, clock = FakeChart(resolution_refusals=math.inf), FakeClock()
+    request = make_request(config, timeframe="240")
+    summary, _, _ = capture(config, request, chart, clock=clock)
+    assert (summary["state"], summary["error"]["code"]) == ("stopped", "RESOLUTION_REFUSED")
+    detail = summary["error"]["detail"]
+    assert (detail["symbol"], detail["timeframe"], detail["shown"]) == (SYMBOLS[0], "240", "1D")
+    # It asked more than once before it gave up, and says how often.
+    assert detail["asks"] == switches_to(chart, SYMBOLS[0]) > 1
+    assert summary["totals"] == {"requested": 3, "succeeded": 0, "failed": 0, "pending": 3}
+    assert list((config.output_root / "batch" / "raw").iterdir()) == []
+    assert clock.now < request.ready_timeout_sec / 2  # far from the wait a chart still loading is given
+    assert chart.symbol == "SSE_DLY:000001"
+
+
+def test_a_tab_that_refuses_another_resolution_still_serves_the_one_it_shows(config):
+    summary, _, _ = capture(config, make_request(config), FakeChart(resolution_refusals=math.inf))
+    assert summary["totals"]["succeeded"] == 3, summary
+
+
+def test_a_refusal_that_passes_is_asked_again_and_the_symbol_is_captured(config):
+    chart = FakeChart(resolution_refusals=2)
+    summary, _, _ = capture(config, make_request(config, timeframe="240"), chart)
+    assert summary["totals"]["succeeded"] == 3, summary
+    assert switches_to(chart, SYMBOLS[0]) == 3  # refused twice, then taken
+    record = read_json(config.output_root / "batch" / "raw" / safe_name(SYMBOLS[0]) / "capture.json")
+    assert record["timeframe"] == "240"
+
+
+def test_a_chart_that_is_still_loading_is_given_time_before_its_no_counts(config):
+    clock = FakeClock()
+
+    class Loading(FakeChart):
+        """Says no to another resolution for three seconds after it is first asked."""
+
+        since = None
+
+        def _switch(self, args):
+            if self.since is None:
+                self.since = clock.now
+            self.resolution_refusals = 1 if clock.now - self.since < 3.0 else 0
+            return super()._switch(args)
+
+    chart = Loading()
+    summary, _, _ = capture(config, make_request(config, timeframe="240"), chart, clock=clock)
+    assert summary["totals"]["succeeded"] == 3, summary
+    assert switches_to(chart, SYMBOLS[0]) == 3  # asked again two and four seconds later
+
+
+def test_a_chart_that_keeps_its_resolution_without_saying_no_waits_as_before(config):
+    class Silent(FakeChart):
+        """Keeps its resolution and never says no: it only calls back, or does not answer at all."""
+
+        def _switch(self, args):
+            kept = self.resolution
+            result = super()._switch(args)
+            self.resolution = result["after"]["resolution"] = kept
+            result["resolutionAnswer"] = None
+            return result
+
+    chart = Silent()
+    request = make_request(config, timeframe="240", ready_timeout_sec=5)
+    summary, _, _ = capture(config, request, chart)
+    # Not a refusal: each symbol is tried once and fails on its own, and the batch goes on.
+    assert summary["state"] == "finished", summary
+    assert [(f["symbol"], f["code"]) for f in summary["failures"]] == [
+        (code, "NOT_READY_TIMEOUT") for code in SYMBOLS
+    ]
+    assert [switches_to(chart, code) for code in SYMBOLS] == [1, 1, 1]
+
+
+DAILY_ONLY = ("TVC:DAILYA", "TVC:DAILYB")
+
+
+def test_the_resolution_is_asked_again_once_a_symbol_without_intraday_data_has_left_the_chart(config):
+    symbols = (SYMBOLS[0], DAILY_ONLY[0], SYMBOLS[1])
+    request = make_request(config, symbols=symbols, timeframe="240", ready_timeout_sec=5)
+    summary, _, _ = capture(config, request, FakeChart(daily_only=DAILY_ONLY))
+    # While the daily-only symbol was shown the chart refused 240; with the next symbol up it took it.
+    assert [(f["symbol"], f["code"]) for f in summary["failures"]] == [(DAILY_ONLY[0], "NOT_READY_TIMEOUT")]
+    assert summary["totals"]["succeeded"] == 2, summary
+
+
+def test_a_refusal_after_a_capture_fails_that_symbol_alone(config):
+    symbols = (SYMBOLS[0], *DAILY_ONLY, SYMBOLS[1])
+    request = make_request(config, symbols=symbols, timeframe="240", ready_timeout_sec=5)
+    summary, _, _ = capture(config, request, FakeChart(daily_only=DAILY_ONLY))
+    # The tab took 240 for the first symbol, so a later no is about the symbol shown, not about the tab.
+    assert summary["state"] == "finished", summary
+    assert [(f["symbol"], f["code"]) for f in summary["failures"]] == [
+        (DAILY_ONLY[0], "NOT_READY_TIMEOUT"),
+        (DAILY_ONLY[1], "RESOLUTION_REFUSED"),
+    ]
+    assert summary["totals"]["succeeded"] == 2
+
+
+def test_a_symbol_the_chart_does_not_know_is_reported_as_such_on_a_tab_that_refuses_the_resolution(config):
+    chart = FakeChart(resolution_refusals=math.inf, unknown={SYMBOLS[0]})
+    summary, _, _ = capture(config, make_request(config, timeframe="240"), chart)
+    assert [(f["symbol"], f["code"]) for f in summary["failures"]] == [(SYMBOLS[0], "SYMBOL_NOT_FOUND")]
+    assert switches_to(chart, SYMBOLS[0]) == 1  # not asked again: the no was never about this symbol
+    assert (summary["state"], summary["error"]["code"]) == ("stopped", "RESOLUTION_REFUSED")
+    assert summary["error"]["detail"]["symbol"] == SYMBOLS[1]
+
+
+def test_a_no_from_a_chart_that_changed_its_resolution_anyway_is_not_a_refusal(config):
+    class SaysNo(FakeChart):
+        def _switch(self, args):
+            result = super()._switch(args)
+            if result["resolutionAnswer"]:
+                result["resolutionAnswer"] = False
+            return result
+
+    chart = SaysNo()
+    summary, _, _ = capture(config, make_request(config, timeframe="240"), chart)
+    assert summary["totals"]["succeeded"] == 3, summary
+    assert switches_to(chart, SYMBOLS[0]) == 1  # not asked again, and no pause spent on it
 
 
 def test_a_failed_start_still_leaves_a_manifest(config):

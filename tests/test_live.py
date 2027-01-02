@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tradingview_capture_mcp import desktop
+from tradingview_capture_mcp import desktop, store
 from tradingview_capture_mcp.capture import CaptureRequest, run_capture
 from tradingview_capture_mcp.config import load_config
 from tradingview_capture_mcp.driver import RealDesktop
@@ -52,6 +52,13 @@ def _capture_live(name, **changes):
     assert any(study["tables"] for study in data["studies"])
     assert (folder / "chart.csv").read_text(encoding="utf-8").startswith("time,open,high,low,close")
     return folder, data
+
+
+def test_a_live_test_takes_the_real_desktop_lock(desktop_locks):
+    """Needs no TradingView Desktop: the lock a live capture takes must be the one every other capture on this
+    machine takes, not a test's temporary one."""
+    assert desktop_locks == store.user_home() / ".config" / "tradingview-capture-mcp" / "locks"
+    assert store.DESKTOP_LOCKS == desktop_locks
 
 
 def test_capture_one_symbol_end_to_end():

@@ -18,6 +18,7 @@ from .errors import BATCH_LOCKED, INVALID_ARGUMENT, NOT_FOUND, OUTPUT_EXISTS, Ca
 from .store import (
     FILE_MODE,
     JOBS_DIR,
+    desktop_is_busy,
     ensure_dir,
     lock_is_held,
     read_json,
@@ -80,6 +81,10 @@ def start(config: Config, request: CaptureRequest, *, python: str | None = None)
         raise CaptureError(OUTPUT_EXISTS, "output_dir already exists", {"output_dir": str(out)})
     if lock_is_held(config.output_root):
         raise CaptureError(BATCH_LOCKED, "another capture is running", {})
+    if desktop_is_busy(config.debug_port):  # one started from another config file, with another output root
+        raise CaptureError(
+            BATCH_LOCKED, "another capture is using this TradingView Desktop", {"port": config.debug_port}
+        )
     # A TradingView Desktop open without the port, or a port another program holds: say so now, before a job
     # or output_dir exists, not later from a background job.
     desktop.attachable(config)

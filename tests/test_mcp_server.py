@@ -176,6 +176,18 @@ def test_instructions_explain_a_desktop_the_user_already_has_open():
         assert hint in text
 
 
+def test_instructions_say_to_wait_for_a_busy_desktop_and_never_to_go_around_it():
+    text = app.instructions
+    for hint in ("BATCH_LOCKED", "whatever config file or output root", "Wait for it", "never point another"):
+        assert hint in text
+
+
+def test_instructions_say_what_a_refused_resolution_means():
+    text = app.instructions
+    for hint in ("RESOLUTION_REFUSED", "close that tab", "reopen-layout", "without intraday data"):
+        assert hint in text
+
+
 def test_capture_start_offers_no_viewport_override():
     tools = {tool.name: tool for tool in asyncio.run(app.list_tools())}
     parameters = set(tools["capture_start"].input_schema["properties"])

@@ -75,6 +75,8 @@ class FakeChart:
         collapsed_panes=(),
         maximized_pane=None,
         listed=None,
+        resolution_refusals=0,
+        daily_only=(),
     ):
         self.symbol = start_symbol
         self.previous = start_symbol
@@ -108,6 +110,12 @@ class FakeChart:
         self.maximized_pane = maximized_pane  # index of the pane maximized on the layout, if any
         # shown name -> the listing it trades under (pro_name), e.g. BATS:AAPL -> NASDAQ:AAPL
         self.listed = dict(listed or {})
+        # The chart says no to this many requests for another resolution, then yes; math.inf is a tab that
+        # never leaves its resolution again (TradingView Desktop 3.5.1, 2026-12-31).
+        self.resolution_refusals = resolution_refusals
+        # Symbols without intraday data: switching to one puts the chart on 1D, and while it shows one the
+        # chart says no to another resolution.
+        self.daily_only = set(daily_only)
         self.extracted_settled = []  # whether the studies had finished when each extract ran
         self._new_series()
 
@@ -176,13 +184,26 @@ class FakeChart:
             self.interrupt_on = None
             raise KeyboardInterrupt
         before = {"symbol": self.symbol, "resolution": self.resolution}
+        # As switch.js does: the resolution first, on the symbol still shown, and only when it differs. The
+        # answer is what the chart's promise said; None when it was not asked.
+        answer = None
+        timeframe = args.get("timeframe")
+        if timeframe and timeframe != self.resolution:
+            if self.resolution_refusals > 0:
+                self.resolution_refusals -= 1
+                answer = False
+            else:
+                answer = self.symbol not in self.daily_only
+            if answer:
+                self.resolution = timeframe
         if args["symbol"] not in self.unknown:
             self.previous, self.symbol, self.polls = (
                 self.symbol,
                 self.resolves.get(args["symbol"], args["symbol"]),
                 0,
             )
-        self.resolution = args.get("timeframe") or self.resolution
+            if self.symbol in self.daily_only:
+                self.resolution = "1D"
         after = {"symbol": self.symbol, "listedSymbol": self._listed(), "resolution": self.resolution}
         self._new_series()
         if self.symbol in self.revert_once:
@@ -194,6 +215,7 @@ class FakeChart:
             "before": before,
             "after": after,
             "timedOut": False,
+            "resolutionAnswer": answer,
         }
 
     def _history(self, args):

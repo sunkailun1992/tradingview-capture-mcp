@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tradingview_capture_mcp import store
 from tradingview_capture_mcp.errors import CaptureError
 from tradingview_capture_mcp.store import (
     BatchLock,
@@ -119,3 +120,67 @@ def test_batch_lock_is_exclusive(tmp_path):
             BatchLock(tmp_path).acquire()
         assert err.value.code == "BATCH_LOCKED"
     assert not lock_is_held(tmp_path)
+
+
+def test_a_unit_test_keeps_its_desktop_locks_away_from_the_real_ones(desktop_locks, tmp_path):
+    assert store.DESKTOP_LOCKS == desktop_locks
+    assert tmp_path in desktop_locks.parents
+
+
+def test_the_desktop_lock_is_exclusive_for_one_port_and_leaves_the_others_free():
+    with store.DesktopLock(9333):
+        assert store.desktop_is_busy(9333)
+        with pytest.raises(CaptureError) as err:
+            store.DesktopLock(9333).acquire()
+        # It names the desktop, not a path under the user's home.
+        assert (err.value.code, err.value.detail) == ("BATCH_LOCKED", {"port": 9333})
+        assert not store.desktop_is_busy(9444)
+        with store.DesktopLock(9444):  # another TradingView Desktop, on another port
+            assert store.desktop_is_busy(9444)
+    assert not store.desktop_is_busy(9333)
+
+
+def test_the_desktop_lock_is_a_private_file_in_a_private_folder(desktop_locks):
+    with store.DesktopLock(9333):
+        files = list(desktop_locks.iterdir())
+    assert [mode(path) for path in (desktop_locks, *files)] == [0o700, 0o600]
+
+
+def test_the_desktop_lock_is_taken_by_a_process_that_may_only_read_it(desktop_locks):
+    with store.DesktopLock(9333):
+        pass  # an ordinary capture has left the lock file behind
+    (lock_file,) = desktop_locks.iterdir()
+    lock_file.chmod(0o400)
+    desktop_locks.chmod(0o500)  # as in a sandbox that may read the folder and write nothing in it
+    try:
+        with store.DesktopLock(9333):
+            with pytest.raises(CaptureError) as err:
+                store.DesktopLock(9333).acquire()
+            assert err.value.code == "BATCH_LOCKED"
+        assert not store.desktop_is_busy(9333)
+    finally:
+        desktop_locks.chmod(0o700)
+
+
+def test_without_a_desktop_lock_it_can_open_nothing_is_captured(desktop_locks):
+    desktop_locks.mkdir(mode=0o500)  # no lock file yet, and none can be made
+    try:
+        with pytest.raises(CaptureError) as err:
+            store.DesktopLock(9333).acquire()
+        assert (err.value.code, err.value.detail) == (
+            "INTERNAL_ERROR",
+            {"port": 9333, "error": "PermissionError"},
+        )
+        assert str(desktop_locks) not in err.value.message  # it says where the lock is without the home
+        with pytest.raises(CaptureError) as err:
+            store.desktop_is_busy(9333)  # not "free": a capture must not start on this answer
+        assert err.value.code == "INTERNAL_ERROR"
+    finally:
+        desktop_locks.chmod(0o700)
+
+
+def test_the_folder_of_the_desktop_locks_does_not_follow_the_home_variable(monkeypatch, tmp_path):
+    real = store.user_home()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert store.user_home() == real
+    assert real != tmp_path

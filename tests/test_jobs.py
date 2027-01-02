@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tradingview_capture_mcp import desktop, jobs
+from tradingview_capture_mcp import desktop, jobs, store
 from tradingview_capture_mcp.capture import CaptureRequest
 from tradingview_capture_mcp.config import Config
 from tradingview_capture_mcp.errors import CaptureError
@@ -71,6 +71,16 @@ def test_start_refuses_an_existing_batch_and_a_held_lock(config, stub_python):
     with BatchLock(config.output_root), pytest.raises(CaptureError) as err:
         jobs.start(config, request(config, "other"), python=stub_python)
     assert err.value.code == "BATCH_LOCKED"
+
+
+def test_start_refuses_while_a_capture_under_another_output_root_uses_the_desktop(config, stub_python):
+    with store.DesktopLock(config.debug_port), pytest.raises(CaptureError) as err:
+        jobs.start(config, request(config), python=stub_python)
+    assert (err.value.code, err.value.detail) == ("BATCH_LOCKED", {"port": config.debug_port})
+    # Nothing was created, so the same capture_start works once that capture is done.
+    assert not (config.output_root / "batch").exists()
+    assert not list(config.output_root.glob(f"{jobs.JOBS_DIR}/*"))
+    assert jobs.start(config, request(config), python=stub_python)["jobId"]
 
 
 def test_start_fails_at_once_while_tradingview_is_open_without_the_port(config, stub_python, monkeypatch):

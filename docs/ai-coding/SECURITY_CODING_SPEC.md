@@ -2,7 +2,7 @@
 
 ## English summary
 
-Seven rules: the DevTools port listens on loopback only (it stays open while TradingView Desktop runs with it, so the user can keep using it); no caller-supplied scripts ever run in the page, only `switch.js` and `history.js` change the chart, and only `open_layout.js`, for `reopen-layout`, opens a tab; a TradingView Desktop that was already running is never stopped, only one this tool started to quit again; outputs are owner-only and create-only; no network beyond the local DevTools connection; logs and diagnostics carry no chart contents; nothing private reaches the repository.
+Seven rules: the DevTools port listens on loopback only (it stays open while TradingView Desktop runs with it, so the user can keep using it); no caller-supplied scripts ever run in the page, only `switch.js` and `history.js` change the chart, only `open_layout.js`, for `reopen-layout`, opens a tab, and only one process at a time drives a desktop (a lock per debugging port that no setting moves or skips); a TradingView Desktop that was already running is never stopped, only one this tool started to quit again; outputs are owner-only and create-only; no network beyond the local DevTools connection; logs and diagnostics carry no chart contents; nothing private reaches the repository.
 
 ## 1. 调试端口
 
@@ -15,6 +15,7 @@ Seven rules: the DevTools port listens on loopback only (it stays open while Tra
 - 只运行 `page/` 下随版本固定的脚本；参数只以 `json.dumps` 生成的 JSON 字面量传入，绝不拼接进代码。
 - `tests/test_scope.py` 扫描页面脚本：只有 `switch.js` 调切换品种和周期、只有 `history.js` 调 `requestMoreData`，任何脚本都不调改指标、绘图、视图、窗格的方法，不碰网络、存储、cookie 和 `eval`；页面的 `window` 只许用图表接口和像素比，`this`、`self`、`document`、`location`、`history` 这些别的入口也不许出现，用来拦下让自己所在的标签页跳转、刷新或关闭的常见写法（它只扫描源码文字，挡不住刻意绕开的写法，改脚本仍要人审）。例外只有 `open_layout.js`：读所在站点，`window.open` 恰好一处，只有 `reopen.py` 用它；DevTools 客户端只发 `Runtime.evaluate`。
 - 除 `switch.js` 和 `history.js` 外的脚本都不得改变图表状态。`switch.js` 只切换品种和周期，收尾恢复；`history.js` 只在调用方传了 `history_from` 时向数据源要更早的 K 线（主图序列的 `requestMoreData`），不移动视图、不改缩放和任何属性，换品种即丢弃，所以不需要恢复。
+- 同一个桌面版同一时刻只许一个进程让页面脚本动它。采集、`doctor` 和 `reopen-layout` 开工前先拿桌面版锁（`store.DesktopLock`：按调试端口一个文件，0600，目录 0700，在 `~/.config/tradingview-capture-mcp/locks/`），再拿输出根目录的批次锁；被占着报 `BATCH_LOCKED`。锁目录取自系统的用户数据库，不认 `$HOME`，没有配置项、环境变量或参数能改它的位置或跳过它；锁文件已经在时只读打开也能上锁，所以只读的沙箱照样受它约束；打不开也建不了时拒绝采集（`INTERNAL_ERROR`），绝不在没有锁的情况下继续。两批采集同时切一个标签页的后果见 AGENTS.md “常见情况”的 `BATCH_LOCKED`。
 - `open_layout.js` 把布局开到一个新标签页。参数只有布局 ID，Python 和脚本各校验一遍形状；网址由脚本用所在页面的站点加固定的 `/chart/<布局ID>/` 拼，不接受调用方传网址；所在页面不是 https 的 tradingview.com 时什么都不做。只在没有标签页显示这个布局时执行，一次命令最多开一次，回答丢了也不重发，由标签页列表判断结果；布局若出现在借用的那个标签页里（桌面版改了开法），报 `TV_INTERNALS_CHANGED`，不说成功。只有执行它的那一次 `Runtime.evaluate` 带 `userGesture`（页面把它当作用户的点击，才允许开标签页）。
 
 ## 3. 进程

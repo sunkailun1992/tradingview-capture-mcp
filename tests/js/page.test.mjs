@@ -302,9 +302,78 @@ test('switch changes resolution and symbol and reports a stuck callback', async 
     before: { symbol: 'BINANCE:BTCUSDT.P', resolution: '240' },
     after: { symbol: 'BINANCE:ETHUSDT.P', listedSymbol: 'BINANCE:ETHUSDT.P', resolution: '1D' },
     timedOut: false,
+    resolutionAnswer: null, // this chart only called back
   });
   const stuck = await run('switch', { symbol: 'BINANCE:ETHUSDT.P', timeframe: '1D', waitMs: 20 }, fixture({ onSetSymbol: () => {} }));
   assert.equal(stuck.timedOut, true);
+});
+
+// The chart as TradingView Desktop 3.5.1 answers a resolution change (probed 2027-01-02): an async method whose
+// promise says true once the change is made and false when the chart refuses it, and that calls back only for
+// a change it made.
+function answering(tv, answer) {
+  const chart = tv.TradingViewApi.activeChart();
+  let current = chart.resolution();
+  chart.resolution = () => current;
+  chart.setResolution = async (value, done) => {
+    if (!answer) return false;
+    current = value;
+    done();
+    return true;
+  };
+  return tv;
+}
+
+test('switch reports a chart that says no to the resolution and keeps its own', async () => {
+  const refused = await run('switch', { symbol: 'BINANCE:ETHUSDT.P', timeframe: '240', waitMs: 2000 }, answering(fixture(), false));
+  assert.deepEqual(refused, {
+    before: { symbol: 'BINANCE:BTCUSDT.P', resolution: '1D' },
+    // The symbol still changes: only the resolution was refused.
+    after: { symbol: 'BINANCE:ETHUSDT.P', listedSymbol: 'BINANCE:ETHUSDT.P', resolution: '1D' },
+    timedOut: false,
+    resolutionAnswer: false,
+  });
+});
+
+test('switch reports the yes of a chart whose promise answers before it calls back', async () => {
+  const tv = fixture();
+  const chart = tv.TradingViewApi.activeChart();
+  let current = chart.resolution();
+  chart.resolution = () => current;
+  chart.setResolution = (value) => {
+    current = value;
+    return Promise.resolve(true);
+  };
+  const moved = await run('switch', { symbol: 'BINANCE:ETHUSDT.P', timeframe: '240', waitMs: 2000 }, tv);
+  assert.deepEqual([moved.after.resolution, moved.timedOut, moved.resolutionAnswer], ['240', false, true]);
+});
+
+test('switch does not ask for a resolution the chart already shows', async () => {
+  const tv = fixture({ resolution: '240' });
+  tv.TradingViewApi.activeChart().setResolution = () => { throw new Error('asked although nothing changes'); };
+  const moved = await run('switch', { symbol: 'BINANCE:ETHUSDT.P', timeframe: '240' }, tv);
+  assert.deepEqual([moved.after.resolution, moved.resolutionAnswer], ['240', null]);
+});
+
+test('an answer that is neither yes nor no is not read as a refusal', async () => {
+  const tv = fixture();
+  tv.TradingViewApi.activeChart().setResolution = () => Promise.resolve(undefined);
+  const moved = await run('switch', { symbol: 'BINANCE:ETHUSDT.P', timeframe: '240', waitMs: 2000 }, tv);
+  assert.deepEqual([moved.timedOut, moved.resolutionAnswer], [false, null]);
+});
+
+test('a chart whose promise fails is not read as a refusal', async () => {
+  const tv = fixture();
+  tv.TradingViewApi.activeChart().setResolution = () => Promise.reject(new Error('made up'));
+  const moved = await run('switch', { symbol: 'BINANCE:ETHUSDT.P', timeframe: '240', waitMs: 2000 }, tv);
+  assert.deepEqual([moved.timedOut, moved.resolutionAnswer], [false, null]);
+});
+
+test('a chart that never answers about the resolution times out without a no', async () => {
+  const tv = fixture();
+  tv.TradingViewApi.activeChart().setResolution = () => {};
+  const moved = await run('switch', { symbol: 'BINANCE:ETHUSDT.P', timeframe: '240', waitMs: 20 }, tv);
+  assert.deepEqual([moved.timedOut, moved.resolutionAnswer, moved.after.symbol], [true, null, 'BINANCE:ETHUSDT.P']);
 });
 
 test('a symbol shown under the feed that serves it reports the listing it trades under', async () => {

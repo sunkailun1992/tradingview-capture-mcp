@@ -6,16 +6,34 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from .errors import BATCH_LOCKED, INVALID_ARGUMENT, OUTPUT_EXISTS, OUTPUT_OUTSIDE_ROOT, CaptureError
+from .errors import (
+    BATCH_LOCKED,
+    INTERNAL_ERROR,
+    INVALID_ARGUMENT,
+    OUTPUT_EXISTS,
+    OUTPUT_OUTSIDE_ROOT,
+    CaptureError,
+)
 
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 LOCK_NAME = ".tradingview-capture.lock"
+
+
+def user_home() -> Path:
+    """The user's home as the user database has it. A sandbox can point $HOME somewhere else, and a lock
+    that moved with it would not be the one the other captures hold."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+# Where the per-desktop locks live (DesktopLock): fixed for the user, and not a setting.
+DESKTOP_LOCKS = user_home() / ".config" / "tradingview-capture-mcp" / "locks"
 # Per-root state kept between batches: job index, requests, logs and success records.
 JOBS_DIR = ".tradingview-capture-jobs"
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
@@ -112,20 +130,29 @@ def stamp(moment: datetime | None = None) -> dict[str, Any]:
     return {"iso": moment.isoformat(timespec="milliseconds"), "unix": round(moment.timestamp(), 3)}
 
 
-class BatchLock:
-    """One capture at a time per output root, held with flock for the whole batch."""
+class _FileLock:
+    """An exclusive flock on one file that never waits: held, or BATCH_LOCKED."""
 
-    def __init__(self, root: Path) -> None:
-        self.path = root / LOCK_NAME
+    path: Path
+    busy = "another capture is running"
+
+    def __init__(self) -> None:
         self._fd: int | None = None
 
+    def _open(self) -> int:
+        return os.open(self.path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+
+    def _held(self) -> dict[str, Any]:
+        """What BATCH_LOCKED says about the lock somebody else holds."""
+        return {"lock": str(self.path)}
+
     def acquire(self) -> None:
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+        fd = self._open()
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             os.close(fd)
-            raise CaptureError(BATCH_LOCKED, "another capture is running", {"lock": str(self.path)}) from exc
+            raise CaptureError(BATCH_LOCKED, self.busy, self._held()) from exc
         self._fd = fd
 
     def release(self) -> None:
@@ -134,7 +161,7 @@ class BatchLock:
             os.close(self._fd)
             self._fd = None
 
-    def __enter__(self) -> BatchLock:
+    def __enter__(self) -> Self:
         self.acquire()
         return self
 
@@ -142,11 +169,64 @@ class BatchLock:
         self.release()
 
 
-def lock_is_held(root: Path) -> bool:
-    lock = BatchLock(root)
+class BatchLock(_FileLock):
+    """One capture at a time per output root, held with flock for the whole batch."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.path = root / LOCK_NAME
+
+
+class DesktopLock(_FileLock):
+    """One capture at a time per TradingView Desktop, which its debugging port names.
+
+    The output root's lock cannot see a capture started from another config file with another root, and two
+    captures switching one tab at the same time left it refusing every later change of resolution
+    (TradingView Desktop 3.5.1, 2026-12-31). So this lock sits in one folder for the user, whatever the config
+    says, and whoever drives the desktop takes it: a capture, the doctor and reopen-layout."""
+
+    busy = "another capture is using this TradingView Desktop"
+
+    def __init__(self, port: int) -> None:
+        super().__init__()
+        self.port = port
+        self.path = DESKTOP_LOCKS / f"port-{port}.lock"
+
+    def _held(self) -> dict[str, Any]:
+        return {"port": self.port}  # the desktop; callers keep error details, so no path under the home
+
+    def _open(self) -> int:
+        try:
+            try:
+                # flock needs no write access, so a process that may only read this folder still takes part.
+                return os.open(self.path, os.O_RDONLY)
+            except FileNotFoundError:
+                self.path.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+                return os.open(self.path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+        except OSError as exc:
+            # Going on without the lock is how two captures came to share one tab.
+            raise CaptureError(
+                INTERNAL_ERROR,
+                "the lock of this TradingView Desktop cannot be opened, so nothing is captured; it is "
+                f"{self.path.name} in ~/.config/tradingview-capture-mcp/locks",
+                {"port": self.port, "error": type(exc).__name__},
+            ) from exc
+
+
+def _is_held(lock: _FileLock) -> bool:
     try:
         lock.acquire()
-    except CaptureError:
+    except CaptureError as exc:
+        if exc.code != BATCH_LOCKED:
+            raise  # a lock that cannot be opened is not a free one
         return True
     lock.release()
     return False
+
+
+def lock_is_held(root: Path) -> bool:
+    return _is_held(BatchLock(root))
+
+
+def desktop_is_busy(port: int) -> bool:
+    return _is_held(DesktopLock(port))

@@ -23,7 +23,7 @@ from .errors import (
     TV_NOT_RUNNING,
     CaptureError,
 )
-from .store import BatchLock
+from .store import BatchLock, DesktopLock
 from .validation import check_layout
 
 ASK_TIMEOUT = 10.0  # for one tab to answer; a frozen one stays in the target list and never does
@@ -44,7 +44,9 @@ def reopen_layout(
     run = _Reopen(config, layout, sleep, clock)
     try:
         check_layout(layout)
-        with BatchLock(config.output_root):  # no capture runs, or starts, while a tab is being opened
+        # No capture runs, or starts, while a tab is being opened: not under this output root, and not from
+        # another config file on the same desktop.
+        with DesktopLock(config.debug_port), BatchLock(config.output_root):
             state = run.run()
     except CaptureError as exc:
         raise CaptureError(exc.code, exc.message, run.counts()) from None

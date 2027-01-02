@@ -9,6 +9,8 @@
 - Hard rules: no arbitrary page scripts; the only page actions that change state are switching symbol and resolution (restored at the end) and, when a caller passes `history_from`, asking TradingView for older bars (`history.js`, which never moves the view or the zoom), and, only for the command `reopen-layout` and only while no tab shows the layout, opening that layout in a new tab (`open_layout.js`; no tab is navigated, reloaded or closed); the DevTools port listens on loopback only; stop only a process this tool started, never the user's TradingView; files 0600 and create-only.
 - Verify with `uv run pytest -q`, `node --test "tests/js/*.test.mjs"`, `uv run ruff check`, `uv run ruff format --check` and `bash scripts/check-private-content.sh`.
 - TradingView Desktop can stay open for the user. A batch uses one that runs with this tool's loopback-only port as it is and leaves it running; when none runs, it opens one with the port (and switches that stop background tabs from being slowed down) and, by default (`keep_open = true`), leaves it running too. It switches only the layout's tab and puts the symbol and resolution back.
+- One capture at a time per TradingView Desktop. A lock keyed by the debugging port (`store.DesktopLock`, in `~/.config/tradingview-capture-mcp/locks/`, a fixed place that no setting moves) is taken by whatever drives the desktop: a capture, the doctor and `reopen-layout`. A second capture gets `BATCH_LOCKED` whatever config file or output root it was given: wait, or read a batch that exists, and never point another config or output root at the same desktop to get around it. Two captures switching one tab at once left it refusing every change of resolution (2026-12-31, Desktop 3.5.1).
+- `RESOLUTION_REFUSED`: the chart said no to the requested resolution and kept its own, asked four times two seconds apart. Before any symbol is captured it stops the batch (the tab is stuck: ask the user to close it and reopen the layout, then `capture_retry`); after one was captured it fails that symbol alone. See "常见情况".
 - `TV_ALREADY_RUNNING` now means TradingView Desktop runs without that port (opened from the Dock or Finder, full screen or not). The port can only be opened at launch, so ask the user to quit it with Cmd+Q, never kill it, then reopen it with the TradingView Capture launcher, `tradingview-capture open` or MCP `desktop_open` (or leave it closed), and call `capture_retry` on the same `output_dir`. See "常见情况" below.
 - Keep only the current day's batches: after the day's captures (or before a new day's first one) call `output_prune` without `apply`, then with `apply=true`. It moves this tool's older batch folders to the macOS Trash and never deletes for good; never empty the Trash for the user.
 - A required study hidden on the layout fails with `STUDY_HIDDEN`; `notExported` lists what the tool could not export, so an empty part of the data is never mistaken for nothing drawn.
@@ -43,6 +45,7 @@
   - 调用方传 `history_from` 时向 TradingView 要更早的 K 线（`history.js`，主图序列的 `requestMoreData`，与往左拖动图表时它自己发的请求相同），只多载入历史，不移动视图、不改缩放和任何属性，换品种就丢掉，所以不需要恢复；
   - 命令行 `reopen-layout` 把布局开到一个新标签页（`open_layout.js`，与点开一个本站链接相同）：只在没有任何标签页显示这个布局、并且有一个图表标签页答得上话时做，一次命令最多开一次；只收校验过形状的布局 ID，网址由脚本用固定的同站路径拼，不接受调用方传网址；原来的标签页不导航、不重新加载、不关闭，崩溃的那个也不碰。这个动作不加成 MCP 工具，采集流程也不自己做。
 - 不点菜单，不改指标参数，不动绘图，不建警报，不打开 Pine 编辑器。
+- 同一个桌面版同一时刻只许一个进程动它。凡是会驱动桌面版的入口（采集、`doctor` / `diagnose`、`reopen-layout`）开工前先拿这个桌面版的锁（`store.DesktopLock`，按调试端口一把，放在 `~/.config/tradingview-capture-mcp/locks/`），再拿输出根目录的批次锁；拿不到报 `BATCH_LOCKED`，锁文件打不开也建不了就拒绝采集（`INTERNAL_ERROR`），不许在没有锁的情况下继续。锁的位置取自系统的用户数据库，不随配置文件、输出根目录和 `$HOME` 变；不加配置项、环境变量或参数让它换位置或被跳过。新增会驱动桌面版的入口时同样先拿这把锁，并补一条“别的输出根目录下的采集占着它时被挡住”的用例。
 - 调试端口只能监听 127.0.0.1 / [::1]；绝不传 `--remote-debugging-address`。桌面版开着端口就开着：`keep_open = true`（默认）时本工具启动的桌面版采完留给用户继续用，`false` 时采完退出。
 - 只停止本工具启动的那个进程（`keep_open = false` 时采完退出它；刚启动的发现端口不在本机回环上时停掉它）；禁止 `pkill`、`killall`，禁止按进程名结束进程。已经开着的桌面版一律不关：带本工具端口（只监听本机回环、监听者就是 TradingView 进程）就接上去用，没带端口就报 `TV_ALREADY_RUNNING`，端口不在本机回环上就报 `CDP_NOT_LOCAL`。
 - 输出文件一律 0600、只新建（`O_EXCL`），目录 0700；例外只有 `job.json` 和续跑时的 `capture-manifest.json`，两者原子替换。
@@ -62,7 +65,7 @@ uv run ruff format --check
 bash scripts/check-private-content.sh
 ```
 
-活体测试只在本机、桌面版已登录时运行：`TRADINGVIEW_CAPTURE_LIVE=1 uv run pytest -m live -q`，私有输入从 `TRADINGVIEW_CAPTURE_LIVE_*` 环境变量读，不写进仓库。
+活体测试只在本机、桌面版已登录时运行：`TRADINGVIEW_CAPTURE_LIVE=1 uv run pytest -m live -q`，私有输入从 `TRADINGVIEW_CAPTURE_LIVE_*` 环境变量读，不写进仓库。活体测试拿的是真实的桌面版锁（其余用例的锁都在各自的临时目录里）：这台机器上有别的采集在跑时它报 `BATCH_LOCKED`，等那一批结束再跑。
 
 ## 提交与合并
 
@@ -80,7 +83,12 @@ bash scripts/check-private-content.sh
 - **本机 MCP 跑的是独立副本**：`uv tool install` 装在 `~/.local/bin/tradingview-capture`，不是仓库目录。修复合并进 `main` 后运行 `uv tool upgrade tradingview-capture-mcp`，再重开会话才生效；只想试本地改动时，临时把注册的命令换成 `uv --directory <仓库路径> run tradingview-capture mcp`。
 - **刚启动的桌面版第一批慢**：桌面版刚启动时布局和指标要从服务器载入、重算，网络慢时几分钟都算不完，这一批的品种可能报 `NOT_READY_TIMEOUT`（`unstable`、`status:`）。2026-11-19 实测：刚启动时 60 秒内没稳定，5 分钟后接上去采同一个品种 15 秒就绪。所以默认 `keep_open = true`，让它一直开着；不要为此加大所有批次的 `ready_timeout_sec`，也不要去改就绪判断。
 - **全屏**：不影响采集，工具不点界面；只影响截图尺寸（PNG 等于窗口大小乘以屏幕像素比）。
-- **采集进行中**：采集只动显示这个布局的那个标签页：逐个切换品种和周期，收尾切回原来的品种和周期（视图回到最新的 K 线）。用户可以照常看别的标签页；在那个标签页里切品种会和采集打架（工具会重切，最多 3 次）。同一个布局开在两个标签页里报 `LAYOUT_NOT_UNIQUE`。后台标签页也能采：工具启动的桌面版带了不放慢后台的开关；接上的若是旧版本工具启动的（没带这些开关），后台标签页里就绪会慢，请用户用 ⌘Q 退出后用启动器重开。活体测试（`TRADINGVIEW_CAPTURE_LIVE=1 uv run pytest -m live -q`）在桌面版关着或带端口开着时都能跑。
+- **采集进行中**：采集只动显示这个布局的那个标签页：逐个切换品种和周期，收尾切回原来的品种和周期（视图回到最新的 K 线）。用户可以照常看别的标签页；在那个标签页里切品种会和采集打架（工具会重切，最多 3 次）。同一个布局开在两个标签页里报 `LAYOUT_NOT_UNIQUE`。同一个桌面版上一次只跑一批，第二批报 `BATCH_LOCKED`（见下一条）。后台标签页也能采：工具启动的桌面版带了不放慢后台的开关；接上的若是旧版本工具启动的（没带这些开关），后台标签页里就绪会慢，请用户用 ⌘Q 退出后用启动器重开。活体测试（`TRADINGVIEW_CAPTURE_LIVE=1 uv run pytest -m live -q`）在桌面版关着或带端口开着时都能跑。
+- **`BATCH_LOCKED`**：这个输出根目录下、或这个桌面版上已经有采集、`doctor` 或 `reopen-layout` 在跑（后一种的明细里是 `port`，用的是哪份配置、写到哪个输出目录都一样）。等它结束再调，或者直接读已有的批次。**不要另写一份配置、另指一个输出根目录去绕开它**：2026-12-31 两批采集这样同时切同一个标签页，之后那个标签页对任何换周期的请求都回答“不行”，日线以外的周期此后一直采不到。也不要去删锁文件：持有它的进程一退出锁就自动放开，删掉只会让下一批和还在跑的那一批撞上。明细是 `INTERNAL_ERROR`、说锁打不开的，是 `~/.config/tradingview-capture-mcp/locks/` 读不了也建不了（多半是沙箱或权限），请用户处理，工具不会在没有锁的情况下采集。
+- **`RESOLUTION_REFUSED`**：图表对换周期明确回答“不行”，周期也确实没变；工具隔 2 秒重问，问满 4 次才报（明细里 `shown` 是图上仍显示的周期，`asks` 是问了几次）。先看清单：
+  - `state` 为 `stopped`、一个品种都没采成：那个标签页自己换不了周期了（它已经显示的那个周期照常能采）。请用户在 TradingView 里关掉那个标签页、重新打开布局（关掉之后可以用 `reopen-layout`），再对同一个 `output_dir` 调 `capture_retry`。这个状态记在那个标签页的页面里（3.5.1 的程序如此，是图表自己的“正在换周期”标记没有复位），换新标签页就没有了；不要去改页面脚本，也不要加大 `ready_timeout_sec`。新标签页里照样被拒，就是这个账户或这种图表类型用不了这个周期，换周期。
+  - 批次照常结束、只有个别品种报它：标签页刚换过周期，问题在图上的品种，例如这个账户拿不到它的日内数据。换个周期采它，或者不采。
+  - 图表没有明确说“不行”而周期不对的，仍是 `NOT_READY_TIMEOUT`（`reason` 为 `resolution`），和以前一样。
 - **`STUDY_MISSING`**：布局里找不到 `required_studies` 里的指标（按子串匹配指标名）。对照错误明细里的 `missing` 和 `found` 核对传入的名字，或请用户在 TradingView 里把指标加回布局；这不是页面脚本的问题，不要去改 `page/*.js`。
 - **`STUDY_HIDDEN`**：要求的指标还在布局里，但图例上的眼睛被关掉了。隐藏的指标照样计算，数据会有、截图里却没有，所以工具当场停下。请用户在 TradingView 里把它重新显示，再调一次；不要把它从 `required_studies` 里去掉来绕过。
 - **只保留当天的批次**：每天采集用完后（或新一天第一次采集前），先调 `output_prune` 看清单，再带 `apply=true` 调一次。它只把今天以前、本工具建的批次目录移到废纸篓，从不永久删除；空间要等用户清空废纸篓才释放，代理不要替用户清空，也不要用 `rm` 代替它。采集进行中会报 `BATCH_LOCKED`，等批次结束。系统没有 `/usr/bin/trash`（macOS 15 以前）时报 `TRASH_UNAVAILABLE`，什么都没动，请用户手动处理。

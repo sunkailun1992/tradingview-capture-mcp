@@ -8,7 +8,7 @@ from typing import Any
 
 from .config import Config
 from .driver import ChartDriver, RealDesktop
-from .store import BatchLock
+from .store import BatchLock, DesktopLock
 from .validation import check_layout
 
 REQUIRED_CHECKS = (
@@ -102,8 +102,8 @@ def wait_for_internals(
 
 def run_doctor(config: Config, layout: str) -> dict[str, Any]:
     check_layout(layout)
-    desktop = RealDesktop(config, layout)
-    with BatchLock(config.output_root):
+    with DesktopLock(config.debug_port), BatchLock(config.output_root):
+        desktop = RealDesktop(config, layout)
         try:
             info, driver = desktop.start()
             # The doctor reports everything a capture may need, history loading included.
