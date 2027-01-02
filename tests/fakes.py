@@ -46,6 +46,11 @@ CSV = "time,open,high,low,close,Quarter\n1000,1,2,0.5,1.5,10.5\n2000,1.5,2.5,1,2
 HISTORY_FIRST, HISTORY_BARS, HISTORY_SPACING = 1000, 101, 10
 
 
+def intraday(resolution):
+    """240, 60 and the like; 1D, 1W and 1M are the resolutions every symbol has."""
+    return resolution[-1:].isdigit()
+
+
 class FakeChart:
     """Plays the page scripts. After a switch the studies keep the old output for `settle_polls` reads."""
 
@@ -113,8 +118,8 @@ class FakeChart:
         # The chart says no to this many requests for another resolution, then yes; math.inf is a tab that
         # never leaves its resolution again (TradingView Desktop 3.5.1, 2026-12-31).
         self.resolution_refusals = resolution_refusals
-        # Symbols without intraday data: switching to one puts the chart on 1D, and while it shows one the
-        # chart says no to another resolution.
+        # Symbols without intraday data: switching to one puts an intraday chart on 1D, and while it shows
+        # one the chart says no to an intraday resolution. Days, weeks and months it takes, as for any symbol.
         self.daily_only = set(daily_only)
         self.extracted_settled = []  # whether the studies had finished when each extract ran
         self._new_series()
@@ -193,7 +198,7 @@ class FakeChart:
                 self.resolution_refusals -= 1
                 answer = False
             else:
-                answer = self.symbol not in self.daily_only
+                answer = not (self.symbol in self.daily_only and intraday(timeframe))
             if answer:
                 self.resolution = timeframe
         if args["symbol"] not in self.unknown:
@@ -202,7 +207,7 @@ class FakeChart:
                 self.resolves.get(args["symbol"], args["symbol"]),
                 0,
             )
-            if self.symbol in self.daily_only:
+            if self.symbol in self.daily_only and intraday(self.resolution):
                 self.resolution = "1D"
         after = {"symbol": self.symbol, "listedSymbol": self._listed(), "resolution": self.resolution}
         self._new_series()

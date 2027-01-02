@@ -36,7 +36,7 @@ reopen.py                     没有标签页显示布局时把它开到新标�
 
 1. 调用方传入布局 ID、TradingView 代码、周期、输出目录、必需指标。
 2. `capture.run_capture` 先拿这个桌面版的锁（`store.DesktopLock`，按调试端口，和配置文件、输出根目录无关），再拿输出根目录的批次锁；然后建目录，接上带端口开着的桌面版（没开就带端口打开它），跑 `diagnose` 自检。`doctor` 和 `reopen-layout` 按同样的顺序拿这两把锁。
-3. 每个品种：`ready` 记下切换前的指纹 → `switch`（图表对换周期明确说“不行”、周期也没变时，隔 2 秒重问，问满 4 次报 `RESOLUTION_REFUSED`；重问在 Python 里做，不在页面里等） → 轮询 `ready` 直到必要指标齐全且 `readiness.judge` 判定就绪 →（传了 `history_from` 时）轮询 `history` 要更早的 K 线，直到 `history.load_history` 判定载入完，再等 `ready` 判定指标重新算完 → `extract` 一次读完；若主图身份及数据有效但暂缺必要指标，使用原期限的剩余时间重新等待和抽取 → 完整后才 `screenshot`。
+3. 每个品种：`ready` 记下切换前的指纹 → `switch`（图表对换周期明确说“不行”、周期也没变时，隔 2 秒重问，问满 4 次报 `RESOLUTION_REFUSED`，报之前再问一个所有品种都有的周期，分辨是标签页卡住还是这个品种换不了；重问都在 Python 里做，不在页面里等） → 轮询 `ready` 直到必要指标齐全且 `readiness.judge` 判定就绪 →（传了 `history_from` 时）轮询 `history` 要更早的 K 线，直到 `history.load_history` 判定载入完，再等 `ready` 判定指标重新算完 → `extract` 一次读完；若主图身份及数据有效但暂缺必要指标，使用原期限的剩余时间重新等待和抽取 → 完整后才 `screenshot`。
 4. 文件先写进 `raw/.<名>.partial-<次>/`，全部成功后整目录改名为 `raw/<名>/`；失败的半成品移到 `attempts/<次>/`，从不删除。
 5. 收尾恢复原品种和周期；只有本工具打开且 `keep_open = false` 的桌面版才退出，其余留着；写 `capture-manifest.json`（`desktop.launched`、`desktop.leftOpen` 记下这一批是否打开了桌面版、是否留着）。
 

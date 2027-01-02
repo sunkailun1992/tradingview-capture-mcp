@@ -184,7 +184,13 @@ def test_instructions_say_to_wait_for_a_busy_desktop_and_never_to_go_around_it()
 
 def test_instructions_say_what_a_refused_resolution_means():
     text = app.instructions
-    for hint in ("RESOLUTION_REFUSED", "close that tab", "reopen-layout", "without intraday data"):
+    for hint in (
+        "RESOLUTION_REFUSED",
+        "tabStuck true",
+        "close that tab",
+        "reopen-layout",
+        "without intraday data",
+    ):
         assert hint in text
 
 

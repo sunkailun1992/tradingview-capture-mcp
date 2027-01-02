@@ -62,6 +62,9 @@ MAX_RESWITCHES = 3
 # account no intraday data, until the next symbol is up.
 RESOLUTION_ASKS = 4
 RESOLUTION_PAUSE = 2.0
+# Resolutions every symbol has on every account. A chart that said no is asked for one of them: a tab
+# that takes it is fine, so the no was about the symbol; a tab that says no to that as well is stuck.
+PLAIN_RESOLUTIONS = ("1W", "1D", "1M")
 
 
 @dataclass(frozen=True)
@@ -292,12 +295,11 @@ def run_capture(
                         checked = True
                     except CaptureError as exc:
                         # Before any symbol is captured these say the layout's tab cannot serve this batch:
-                        # a study it lacks, internals that changed, a resolution it will not take.
-                        if not checked and exc.code in (
-                            TV_INTERNALS_CHANGED,
-                            STUDY_MISSING,
-                            STUDY_HIDDEN,
-                            RESOLUTION_REFUSED,
+                        # a study it lacks, internals that changed, a tab that takes no other resolution.
+                        # A no to one resolution on a tab that takes another is about the symbol.
+                        if not checked and (
+                            exc.code in (TV_INTERNALS_CHANGED, STUDY_MISSING, STUDY_HIDDEN)
+                            or (exc.code == RESOLUTION_REFUSED and exc.detail.get("tabStuck") is True)
                         ):
                             raise
                         result = {
@@ -522,9 +524,10 @@ def _switch(
 
     Only the chart's own no counts, and only while it still shows another resolution: a wrong resolution
     without a no stays with the readiness wait. A chart that shows another symbol is the caller's
-    SYMBOL_NOT_FOUND, whatever it said about the resolution. A tab whose no outlasts every ask will not
-    leave its resolution: TradingView Desktop 3.5.1 kept saying no to every change after two captures had
-    switched one tab at the same time (2026-12-31), and each symbol then waited out its readiness timeout."""
+    SYMBOL_NOT_FOUND, whatever it said about the resolution. A no that outlasts every ask is either the
+    tab's or the symbol's, and the error says which (tabStuck): TradingView Desktop 3.5.1 kept saying no
+    to every change after two captures had switched one tab at the same time (2026-12-31), and each symbol
+    then waited out its readiness timeout."""
     for ask in range(1, RESOLUTION_ASKS + 1):
         switched = driver.run("switch", {"symbol": code, "timeframe": timeframe}, timeout=40.0) or {}
         after = switched.get("after") or {}
@@ -534,11 +537,26 @@ def _switch(
             return switched
         if ask < RESOLUTION_ASKS:
             sleep(RESOLUTION_PAUSE)
+    stuck = _tab_is_stuck(driver, code, shown, timeframe)
     raise CaptureError(
         RESOLUTION_REFUSED,
-        "the chart refused to change its resolution",
-        {"symbol": code, "timeframe": timeframe, "shown": shown, "asks": RESOLUTION_ASKS},
+        "the tab takes no other resolution at all"
+        if stuck
+        else "the chart takes other resolutions, but not this one for this symbol",
+        {"symbol": code, "timeframe": timeframe, "shown": shown, "asks": RESOLUTION_ASKS, "tabStuck": stuck},
     )
+
+
+def _tab_is_stuck(driver: ChartDriver, code: str, shown: str, timeframe: str) -> bool:
+    """Whether the tab that said no to `timeframe` says no to a resolution every symbol has as well.
+
+    A symbol without intraday data for this account is refused 240 on a tab that is fine, and still gets
+    a weekly chart; the tab of 2026-12-31 refused every change. The chart may be left on the resolution
+    asked for here: the next switch asks for the batch's own again, and the batch puts the original one
+    back when it ends."""
+    other = next(plain for plain in PLAIN_RESOLUTIONS if plain not in (shown, timeframe))
+    probed = driver.run("switch", {"symbol": code, "timeframe": other}, timeout=40.0) or {}
+    return normalize_resolution(str((probed.get("after") or {}).get("resolution") or "")) != other
 
 
 def capture_symbol(

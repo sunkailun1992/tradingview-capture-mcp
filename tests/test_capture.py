@@ -481,8 +481,15 @@ def test_a_capture_on_a_desktop_with_another_port_is_not_held_up(config, tmp_pat
     assert done == [3]
 
 
+def asked_for(chart, code):
+    """The resolutions the chart was asked for on the switches to this symbol, in order."""
+    return [
+        args["timeframe"] for script, args in chart.calls if script == "switch" and args["symbol"] == code
+    ]
+
+
 def switches_to(chart, code):
-    return sum(1 for script, args in chart.calls if script == "switch" and args["symbol"] == code)
+    return len(asked_for(chart, code))
 
 
 def test_a_tab_that_keeps_refusing_the_resolution_stops_the_batch_without_waiting(config):
@@ -493,7 +500,10 @@ def test_a_tab_that_keeps_refusing_the_resolution_stops_the_batch_without_waitin
     detail = summary["error"]["detail"]
     assert (detail["symbol"], detail["timeframe"], detail["shown"]) == (SYMBOLS[0], "240", "1D")
     # It asked more than once before it gave up, and says how often.
-    assert detail["asks"] == switches_to(chart, SYMBOLS[0]) > 1
+    asked = asked_for(chart, SYMBOLS[0])
+    assert asked[: detail["asks"]] == ["240"] * detail["asks"] and detail["asks"] > 1
+    # Then once for a resolution every symbol has. The tab said no to that as well, so the no is the tab's.
+    assert (asked[detail["asks"] :], detail["tabStuck"]) == (["1W"], True)
     assert summary["totals"] == {"requested": 3, "succeeded": 0, "failed": 0, "pending": 3}
     assert list((config.output_root / "batch" / "raw").iterdir()) == []
     assert clock.now < request.ready_timeout_sec / 2  # far from the wait a chart still loading is given
@@ -579,6 +589,59 @@ def test_a_refusal_after_a_capture_fails_that_symbol_alone(config):
         (DAILY_ONLY[1], "RESOLUTION_REFUSED"),
     ]
     assert summary["totals"]["succeeded"] == 2
+
+
+def test_a_symbol_the_chart_refuses_fails_alone_while_the_tab_takes_another_resolution(config):
+    symbols = (*DAILY_ONLY, SYMBOLS[0])
+    request = make_request(config, symbols=symbols, timeframe="240", ready_timeout_sec=5)
+    chart = FakeChart(daily_only=DAILY_ONLY)
+    summary, _, _ = capture(config, request, chart)
+    # Nothing was captured yet when the chart said no to 240, but it took a weekly chart: the no is about
+    # the symbol shown, which has no intraday data, and the symbols after it are captured.
+    assert summary["state"] == "finished", summary
+    assert [(f["symbol"], f["code"]) for f in summary["failures"]] == [
+        (DAILY_ONLY[0], "NOT_READY_TIMEOUT"),
+        (DAILY_ONLY[1], "RESOLUTION_REFUSED"),
+    ]
+    assert asked_for(chart, DAILY_ONLY[1])[-1] == "1W"
+    assert summary["totals"]["succeeded"] == 1
+    manifest = read_json(config.output_root / "batch" / "capture-manifest.json")
+    assert manifest["symbols"][1]["error"]["detail"]["tabStuck"] is False
+
+
+def test_a_tab_that_gets_stuck_after_a_capture_fails_the_later_symbols_without_stopping_the_batch(config):
+    class Stuck(FakeChart):
+        """Takes no other resolution any more once the first symbol has been read."""
+
+        def _extract(self, args):
+            self.resolution_refusals = math.inf
+            return super()._extract(args)
+
+    symbols = (SYMBOLS[0], DAILY_ONLY[0], SYMBOLS[1])
+    request = make_request(config, symbols=symbols, timeframe="240", ready_timeout_sec=5)
+    summary, _, _ = capture(config, request, Stuck(daily_only=DAILY_ONLY))
+    # What was captured stays, and the batch goes on: a no that passes would cost the symbols after it.
+    assert summary["state"] == "finished", summary
+    assert [(f["symbol"], f["code"]) for f in summary["failures"]] == [
+        (DAILY_ONLY[0], "NOT_READY_TIMEOUT"),
+        (SYMBOLS[1], "RESOLUTION_REFUSED"),
+    ]
+    manifest = read_json(config.output_root / "batch" / "capture-manifest.json")
+    assert manifest["symbols"][2]["error"]["detail"]["tabStuck"] is True
+    assert summary["totals"]["succeeded"] == 1
+
+
+@pytest.mark.parametrize(
+    ("shown", "wanted", "other"), [("1D", "240", "1W"), ("1D", "1W", "1M"), ("1W", "240", "1D")]
+)
+def test_the_tab_is_told_from_the_symbol_with_a_resolution_neither_shown_nor_wanted(
+    config, shown, wanted, other
+):
+    chart = FakeChart(resolution_refusals=math.inf)
+    chart.resolution = shown
+    summary, _, _ = capture(config, make_request(config, timeframe=wanted), chart)
+    assert summary["error"]["code"] == "RESOLUTION_REFUSED", summary
+    assert asked_for(chart, SYMBOLS[0])[-1] == other
 
 
 def test_a_symbol_the_chart_does_not_know_is_reported_as_such_on_a_tab_that_refuses_the_resolution(config):
